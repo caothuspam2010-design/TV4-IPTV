@@ -1,6 +1,6 @@
 {
-  "versionCode": 12,
-  "versionName": "2.10",
-  "apkUrl": "https://github.com/caothuspam2010-design/TV4-IPTV/releases/download/v2.10/TV4-IPTV-v2.10.apk",
-  "changelog": "- Hỗ trợ giải mã phần mềm ClearKey CENC DASH cho Android 4.4+ (TV360, VTVPrime, In The Box...)\n- Gắn sẵn link tự động cập nhật từ GitHub (caothuspam2010-design/TV4-IPTV)\n- Tự kiểm tra và tải cài bản mới trực tiếp trên TV không cần nhập link thủ công"
+  "versionCode": 13,
+  "versionName": "2.11",
+  "apkUrl": "https://github.com/caothuspam2010-design/TV4-IPTV/releases/download/v2.11/TV4-IPTV-v2.11.apk",
+  "changelog": "- Thêm sẵn nguồn IPTV VietAnhTV trong Cài đặt → Nguồn IPTV\n- Hỗ trợ giải mã ClearKey từ URL cleankey.php và đa khóa (video/audio riêng) trên Android 4.4+"
 }
