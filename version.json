@@ -1,6 +1,6 @@
 {
-  "versionCode": 13,
-  "versionName": "2.11",
-  "apkUrl": "https://github.com/caothuspam2010-design/TV4-IPTV/releases/download/v2.11/TV4-IPTV-v2.11.apk",
-  "changelog": "- Thêm sẵn nguồn IPTV VietAnhTV trong Cài đặt → Nguồn IPTV\n- Hỗ trợ giải mã ClearKey từ URL cleankey.php và đa khóa (video/audio riêng) trên Android 4.4+"
+  "versionCode": 14,
+  "versionName": "2.12",
+  "apkUrl": "https://github.com/caothuspam2010-design/TV4-IPTV/releases/download/v2.12/TV4-IPTV-v2.12.apk",
+  "changelog": "- Thay mới toàn bộ biểu tượng (App Icon) & Android TV Banner phong cách kính mờ hiện đại\n- Tinh chỉnh giao diện gương: thêm logo nhỏ, nhãn nguồn IPTV đang dùng, huy hiệu ● LIVE trên OSD và dấu ▶ kênh đang phát\n- Tối ưu hiệu năng layout, dọn tài nguyên thừa và sửa lỗi vòng lặp cấp quyền cài đặt trên Android 8+"
 }
