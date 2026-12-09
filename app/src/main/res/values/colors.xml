@@ -1,0 +1,15 @@
+<resources>
+    <color name="tv_bg_root">#080C14</color>
+    <color name="tv_bg_panel">#CC121B29</color>
+    <color name="tv_bg_dialog">#EE111A28</color>
+    <color name="tv_bg_input">#40FFFFFF</color>
+    <color name="tv_bg_osd">#D90E1622</color>
+    <color name="tv_border">#3DFFFFFF</color>
+    <color name="tv_accent">#2B7FFF</color>
+    <color name="tv_focus_stroke">#80C4FF</color>
+    <color name="tv_teal">#4AE6C0</color>
+    <color name="tv_gold">#F5D061</color>
+    <color name="tv_text_primary">#F5FAFF</color>
+    <color name="tv_text_secondary">#B5C7DA</color>
+    <color name="tv_text_muted">#879DB4</color>
+</resources>

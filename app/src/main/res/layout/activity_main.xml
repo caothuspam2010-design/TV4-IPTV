@@ -1,0 +1,249 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootLayout"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_glass_backdrop">
+
+    <!-- Full-bleed Video Stage (Frosted glass UI floats over this layer) -->
+    <FrameLayout
+        android:id="@+id/videoContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/bg_glass_backdrop"
+        android:clickable="true"
+        android:focusable="true">
+
+        <androidx.media3.ui.PlayerView
+            android:id="@+id/playerView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            app:keep_content_on_player_reset="false"
+            app:resize_mode="fit"
+            app:show_buffering="never"
+            app:surface_type="surface_view"
+            app:use_controller="false" />
+
+        <TextView
+            android:id="@+id/emptyVideoHint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:layout_marginLeft="140dp"
+            android:background="@drawable/bg_osd_panel"
+            android:gravity="center"
+            android:lineSpacingExtra="4dp"
+            android:paddingLeft="24dp"
+            android:paddingTop="18dp"
+            android:paddingRight="24dp"
+            android:paddingBottom="18dp"
+            android:text="@string/empty_video_hint"
+            android:textColor="@color/tv_text_secondary"
+            android:textSize="14sp" />
+
+        <ProgressBar
+            android:id="@+id/bufferingIndicator"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:layout_gravity="center"
+            android:indeterminate="true"
+            android:visibility="gone" />
+
+        <!-- Floating Glass Channel OSD Banner -->
+        <LinearLayout
+            android:id="@+id/channelOsd"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:layout_marginLeft="290dp"
+            android:layout_marginRight="20dp"
+            android:layout_marginBottom="16dp"
+            android:background="@drawable/bg_osd_panel"
+            android:orientation="vertical"
+            android:paddingLeft="18dp"
+            android:paddingTop="12dp"
+            android:paddingRight="18dp"
+            android:paddingBottom="12dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/osdChannelTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:textColor="@color/tv_text_primary"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/osdChannelMeta"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:textColor="@color/tv_teal"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/osdHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="@string/osd_remote_hint"
+                android:textColor="@color/tv_text_muted"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- Floating Frosted-Glass Overlay (Top Bar + Compact Channel Panel) -->
+    <LinearLayout
+        android:id="@+id/chromeOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="10dp">
+
+        <!-- Floating Glass Top Bar -->
+        <LinearLayout
+            android:id="@+id/topBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_glass_topbar"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="14dp"
+            android:paddingTop="7dp"
+            android:paddingRight="10dp"
+            android:paddingBottom="7dp">
+
+            <TextView
+                android:id="@+id/appTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="@string/app_name"
+                android:textColor="@color/tv_teal"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/updateButton"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:minHeight="34dp"
+                android:nextFocusDown="@+id/searchInput"
+                android:text="@string/update_playlist" />
+
+            <Button
+                android:id="@+id/settingsButton"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginLeft="8dp"
+                android:minHeight="34dp"
+                android:nextFocusDown="@+id/channelList"
+                android:text="@string/settings"
+                android:textColor="@color/tv_teal" />
+
+            <Button
+                android:id="@+id/fullscreenButton"
+                style="@style/TvButton"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginLeft="8dp"
+                android:minHeight="34dp"
+                android:nextFocusDown="@+id/channelList"
+                android:text="@string/fullscreen" />
+        </LinearLayout>
+
+        <!-- Compact Floating Glass Channel Panel -->
+        <LinearLayout
+            android:id="@+id/sidebar"
+            android:layout_width="270dp"
+            android:layout_height="0dp"
+            android:layout_marginTop="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_sidebar"
+            android:orientation="vertical"
+            android:padding="9dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/searchInput"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_input_tv"
+                    android:hint="@string/search_hint"
+                    android:imeOptions="actionSearch"
+                    android:inputType="text"
+                    android:nextFocusDown="@+id/groupList"
+                    android:paddingLeft="10dp"
+                    android:paddingRight="10dp"
+                    android:singleLine="true"
+                    android:textColor="@color/tv_text_primary"
+                    android:textColorHint="@color/tv_text_muted"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/favoriteToggleButton"
+                    style="@style/TvButton"
+                    android:layout_width="38dp"
+                    android:layout_height="34dp"
+                    android:layout_marginLeft="6dp"
+                    android:minWidth="38dp"
+                    android:minHeight="34dp"
+                    android:nextFocusDown="@+id/groupList"
+                    android:paddingLeft="0dp"
+                    android:paddingRight="0dp"
+                    android:text="★"
+                    android:textColor="@color/tv_gold"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/groupList"
+                android:layout_width="match_parent"
+                android:layout_height="30dp"
+                android:layout_marginTop="6dp"
+                android:clipToPadding="false"
+                android:descendantFocusability="afterDescendants"
+                android:nextFocusDown="@+id/channelList" />
+
+            <TextView
+                android:id="@+id/statusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:layout_marginBottom="4dp"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:text="@string/status_initial"
+                android:textColor="@color/tv_text_secondary"
+                android:textSize="11sp" />
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/channelList"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:clipToPadding="false"
+                android:descendantFocusability="afterDescendants"
+                android:fadeScrollbars="false"
+                android:scrollbars="vertical" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
