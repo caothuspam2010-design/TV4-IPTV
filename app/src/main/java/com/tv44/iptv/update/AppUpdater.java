@@ -14,7 +14,7 @@ import androidx.annotation.Nullable;
 import androidx.core.content.FileProvider;
 
 import com.tv44.iptv.BuildConfig;
-import com.tv44.iptv.network.Tls12SocketFactory;
+import com.tv44.iptv.network.HttpClients;
 
 import org.json.JSONObject;
 
@@ -23,16 +23,18 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import okhttp3.Call;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
 public final class AppUpdater {
-    private static final int MAX_REDIRECTS = 6;
     private static final int MAX_JSON_BYTES = 128 * 1024;
     private static final String USER_AGENT = "TV4IPTV/" + BuildConfig.VERSION_NAME + " (Android)";
 
@@ -79,6 +81,7 @@ public final class AppUpdater {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private volatile AtomicBoolean downloadCancelFlag;
     private volatile Future<?> downloadFuture;
+    private volatile Call downloadCall;
 
     @Nullable
     public static UpdateInfo parseUpdateJson(@Nullable String jsonText) {
@@ -102,18 +105,26 @@ public final class AppUpdater {
 
     public void checkForUpdate(@NonNull String updateUrl, @NonNull CheckCallback callback) {
         executor.submit(() -> {
-            HttpURLConnection conn = null;
-            try {
-                conn = openWithRedirects(updateUrl, new AtomicBoolean(false));
-                int code = conn.getResponseCode();
-                if (code < 200 || code >= 300) {
-                    postCheckError(callback, "HTTP " + code);
+            Request req = new Request.Builder()
+                    .url(updateUrl)
+                    .header("User-Agent", USER_AGENT)
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build();
+            try (Response resp = HttpClients.getSharedClient().newCall(req).execute()) {
+                if (!resp.isSuccessful()) {
+                    postCheckError(callback, "HTTP " + resp.code());
+                    return;
+                }
+                ResponseBody body = resp.body();
+                if (body == null) {
+                    postCheckError(callback, "Phản hồi trống");
                     return;
                 }
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
                 byte[] buf = new byte[4096];
                 int n;
-                try (InputStream is = conn.getInputStream()) {
+                try (InputStream is = body.byteStream()) {
                     while ((n = is.read(buf)) != -1) {
                         if (baos.size() + n > MAX_JSON_BYTES) {
                             throw new IOException("version.json quá lớn");
@@ -131,10 +142,6 @@ public final class AppUpdater {
             } catch (Exception e) {
                 String msg = e.getMessage() != null ? e.getMessage() : "Không thể kiểm tra cập nhật";
                 postCheckError(callback, msg);
-            } finally {
-                if (conn != null) {
-                    conn.disconnect();
-                }
             }
         });
     }
@@ -149,16 +156,27 @@ public final class AppUpdater {
         final Context appContext = context.getApplicationContext();
 
         downloadFuture = executor.submit(() -> {
-            HttpURLConnection conn = null;
             File partFile = null;
-            try {
-                conn = openWithRedirects(apkUrl, cancelFlag);
-                int code = conn.getResponseCode();
-                if (code < 200 || code >= 300) {
-                    postDownloadError(callback, "HTTP " + code, cancelFlag);
+            Request req = new Request.Builder()
+                    .url(apkUrl)
+                    .header("User-Agent", USER_AGENT)
+                    .header("Cache-Control", "no-cache")
+                    .get()
+                    .build();
+            Call call = HttpClients.getSharedClient().newCall(req);
+            downloadCall = call;
+
+            try (Response resp = call.execute()) {
+                if (!resp.isSuccessful()) {
+                    postDownloadError(callback, "HTTP " + resp.code(), cancelFlag);
                     return;
                 }
-                long totalBytes = conn.getContentLength();
+                ResponseBody body = resp.body();
+                if (body == null) {
+                    postDownloadError(callback, "Phản hồi APK trống", cancelFlag);
+                    return;
+                }
+                long totalBytes = body.contentLength();
                 File dir = resolveUpdatesDir(appContext);
                 if (!dir.exists() && !dir.mkdirs()) {
                     throw new IOException("Không tạo được thư mục tải về");
@@ -174,7 +192,7 @@ public final class AppUpdater {
                 long lastReportMs = 0L;
                 byte[] buf = new byte[16 * 1024];
                 int n;
-                try (InputStream is = conn.getInputStream();
+                try (InputStream is = body.byteStream();
                      FileOutputStream fos = new FileOutputStream(partFile)) {
                     while ((n = is.read(buf)) != -1) {
                         if (cancelFlag.get()) {
@@ -223,8 +241,8 @@ public final class AppUpdater {
                     postDownloadError(callback, msg, cancelFlag);
                 }
             } finally {
-                if (conn != null) {
-                    conn.disconnect();
+                if (downloadCall == call) {
+                    downloadCall = null;
                 }
             }
         });
@@ -233,6 +251,11 @@ public final class AppUpdater {
     public void cancelDownload() {
         if (downloadCancelFlag != null) {
             downloadCancelFlag.set(true);
+        }
+        Call call = downloadCall;
+        if (call != null) {
+            call.cancel();
+            downloadCall = null;
         }
         if (downloadFuture != null) {
             downloadFuture.cancel(true);
@@ -245,10 +268,6 @@ public final class AppUpdater {
         mainHandler.removeCallbacksAndMessages(null);
     }
 
-    /**
-     * Returns true if install intent was launched; returns false if user was sent to enable
-     * "Install unknown apps" permission first (Android 8.0+).
-     */
     public static boolean installApk(@NonNull Activity activity, @NonNull File apkFile) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (!activity.getPackageManager().canRequestPackageInstalls()) {
@@ -285,44 +304,6 @@ public final class AppUpdater {
             return ext;
         }
         return new File(context.getCacheDir(), "updates");
-    }
-
-    @NonNull
-    private HttpURLConnection openWithRedirects(
-            @NonNull String urlString,
-            @NonNull AtomicBoolean cancelFlag) throws IOException {
-        URL currentUrl = new URL(urlString);
-        for (int i = 0; i <= MAX_REDIRECTS; i++) {
-            if (cancelFlag.get()) {
-                throw new IOException("Đã hủy");
-            }
-            HttpURLConnection conn = (HttpURLConnection) currentUrl.openConnection();
-            Tls12SocketFactory.applyTo(conn);
-            conn.setInstanceFollowRedirects(false);
-            conn.setUseCaches(false);
-            conn.setConnectTimeout(15_000);
-            conn.setReadTimeout(30_000);
-            conn.setRequestProperty("User-Agent", USER_AGENT);
-            conn.setRequestProperty("Cache-Control", "no-cache");
-            conn.connect();
-
-            int code = conn.getResponseCode();
-            if (code == HttpURLConnection.HTTP_MOVED_PERM
-                    || code == HttpURLConnection.HTTP_MOVED_TEMP
-                    || code == HttpURLConnection.HTTP_SEE_OTHER
-                    || code == 307
-                    || code == 308) {
-                String location = conn.getHeaderField("Location");
-                conn.disconnect();
-                if (location == null || location.trim().isEmpty()) {
-                    throw new IOException("Redirect không có Location");
-                }
-                currentUrl = new URL(currentUrl, location.trim());
-                continue;
-            }
-            return conn;
-        }
-        throw new IOException("Quá nhiều lượt chuyển hướng");
     }
 
     private void postCheckError(@NonNull CheckCallback callback, @NonNull String message) {

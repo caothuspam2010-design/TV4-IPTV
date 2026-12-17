@@ -1,16 +1,13 @@
 package com.tv44.iptv;
 
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
-import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -22,25 +19,23 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
+import android.widget.ImageView;
 import android.widget.ProgressBar;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSource;
-import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
@@ -56,22 +51,31 @@ import androidx.media3.ui.PlayerView;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.tv44.iptv.epg.EpgRepository;
 import com.tv44.iptv.logging.ErrorLogger;
 import com.tv44.iptv.model.Channel;
+import com.tv44.iptv.network.HttpClients;
 import com.tv44.iptv.network.PlaylistRepository;
+import com.tv44.iptv.parser.M3uParser;
 import com.tv44.iptv.player.CencDecryptingDataSource;
 import com.tv44.iptv.player.ClearKeyHelper;
+import com.tv44.iptv.player.OkHttpStreamDataSource;
 import com.tv44.iptv.player.StreamMimeHelper;
 import com.tv44.iptv.storage.AppPrefs;
 import com.tv44.iptv.ui.ChannelAdapter;
+import com.tv44.iptv.ui.ChannelLogoLoader;
 import com.tv44.iptv.ui.GroupAdapter;
+import com.tv44.iptv.ui.SettingsController;
 import com.tv44.iptv.update.AppUpdater;
 
 import java.io.File;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -85,7 +89,8 @@ public class MainActivity extends AppCompatActivity {
     private static final String DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 10; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
     private static final long AUTO_HIDE_DELAY_MS = 7000L;
-    private static final long OSD_HIDE_DELAY_MS = 4000L;
+    private static final long OSD_HIDE_DELAY_MS = 4500L;
+    private static final long CLOCK_TICK_MS = 30_000L;
     private static final int MAX_RETRIES = 3;
 
     private final List<Channel> allChannels = new ArrayList<>();
@@ -95,7 +100,11 @@ public class MainActivity extends AppCompatActivity {
 
     private AppPrefs prefs;
     private PlaylistRepository playlistRepository;
+    private EpgRepository epgRepository;
+    private ChannelLogoLoader logoLoader;
     private AppUpdater appUpdater;
+    private SettingsController settingsController;
+
     @Nullable
     private File pendingInstallApk;
 
@@ -105,9 +114,17 @@ public class MainActivity extends AppCompatActivity {
     private TextView emptyVideoHint;
     private ProgressBar bufferingIndicator;
     private View channelOsd;
+    private ImageView osdChannelLogo;
     private TextView osdChannelTitle;
     private TextView osdChannelMeta;
+    private TextView osdClock;
+    private View osdEpgBox;
+    private TextView osdEpgNow;
+    private ProgressBar osdEpgProgress;
+    private TextView osdEpgNext;
 
+    private TextView sourceBadge;
+    private TextView topClock;
     private EditText searchInput;
     private TextView statusText;
     private RecyclerView groupList;
@@ -122,9 +139,12 @@ public class MainActivity extends AppCompatActivity {
     private Channel currentChannel;
     @Nullable
     private Channel focusedChannel;
+    @Nullable
+    private String currentEpgUrl;
 
     private String selectedGroupId = GROUP_ALL;
     private boolean isChromeVisible = true;
+    private boolean hasAutoPlayedOnLaunch = false;
     private int mimeCandidateIndex = 0;
     private int retryCount = 0;
     private int videoWidth = 0;
@@ -138,6 +158,13 @@ public class MainActivity extends AppCompatActivity {
         }
     };
     private final Runnable retryRunnable = this::retryCurrentChannel;
+    private final Runnable clockRunnable = new Runnable() {
+        @Override
+        public void run() {
+            updateClockViews();
+            mainHandler.postDelayed(this, CLOCK_TICK_MS);
+        }
+    };
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -146,23 +173,79 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_main);
 
         prefs = new AppPrefs(this);
-        playlistRepository = new PlaylistRepository();
+        playlistRepository = new PlaylistRepository(this);
+        epgRepository = new EpgRepository(this);
+        logoLoader = new ChannelLogoLoader(this);
         appUpdater = new AppUpdater();
+        settingsController = new SettingsController(this, prefs, appUpdater, createSettingsHost());
 
         bindViews();
         setupLists();
         setupActions();
         initPlayer();
+        updateClockViews();
+        mainHandler.postDelayed(clockRunnable, CLOCK_TICK_MS);
 
         String savedUrl = prefs.getPlaylistUrl();
         if (!savedUrl.isEmpty()) {
-            loadPlaylistInternal(savedUrl, false, false);
+            loadPlaylistInternal(savedUrl, false, false, true);
         } else {
             channelList.requestFocus();
         }
-        if (isHttpUrl(prefs.getUpdateUrl())) {
-            checkForAppUpdate(true);
+        if (SettingsController.isHttpUrl(prefs.getUpdateUrl())) {
+            settingsController.checkForAppUpdate(true);
         }
+    }
+
+    private SettingsController.Host createSettingsHost() {
+        return new SettingsController.Host() {
+            @Override
+            public void onPauseAutoHide() {
+                mainHandler.removeCallbacks(autoHideRunnable);
+            }
+
+            @Override
+            public void onResumeAutoHide() {
+                scheduleAutoHide();
+            }
+
+            @Override
+            public void onLoadSourceRequested(@NonNull String url) {
+                searchInput.setText("");
+                loadPlaylistInternal(url, true, false, false);
+            }
+
+            @Override
+            public void onRefreshPlaylistRequested() {
+                refreshCurrentPlaylist();
+            }
+
+            @Override
+            public void onPlayDirectLinkRequested(@NonNull String url) {
+                playChannel(new Channel(0, getString(R.string.direct_channel), "", url, null, null));
+            }
+
+            @Override
+            public void onDisplayOptionsChanged() {
+                channelAdapter.setDisplayOptions(prefs.isShowChannelLogos(), prefs.isEpgEnabled());
+                if (prefs.isEpgEnabled() && currentEpgUrl != null && !allChannels.isEmpty()) {
+                    loadEpgIfAvailable(currentEpgUrl);
+                } else if (!prefs.isEpgEnabled()) {
+                    epgRepository.clear();
+                    channelAdapter.notifyEpgChanged();
+                }
+            }
+
+            @Override
+            public void onMaxVideoQualityChanged(int maxHeight) {
+                applyVideoQualityLimit(maxHeight);
+            }
+
+            @Override
+            public void onPendingInstallApk(@NonNull File apkFile) {
+                pendingInstallApk = apkFile;
+            }
+        };
     }
 
     private void bindViews() {
@@ -172,11 +255,24 @@ public class MainActivity extends AppCompatActivity {
         emptyVideoHint = findViewById(R.id.emptyVideoHint);
         bufferingIndicator = findViewById(R.id.bufferingIndicator);
         channelOsd = findViewById(R.id.channelOsd);
+        osdChannelLogo = findViewById(R.id.osdChannelLogo);
         osdChannelTitle = findViewById(R.id.osdChannelTitle);
         osdChannelMeta = findViewById(R.id.osdChannelMeta);
+        osdClock = findViewById(R.id.osdClock);
+        osdEpgBox = findViewById(R.id.osdEpgBox);
+        osdEpgNow = findViewById(R.id.osdEpgNow);
+        osdEpgProgress = findViewById(R.id.osdEpgProgress);
+        osdEpgNext = findViewById(R.id.osdEpgNext);
 
         TextView appTitle = findViewById(R.id.appTitle);
-        appTitle.setText(getString(R.string.app_name) + " v" + BuildConfig.VERSION_NAME);
+        appTitle.setText(getString(
+                R.string.app_title_version,
+                getString(R.string.app_name),
+                BuildConfig.VERSION_NAME));
+        sourceBadge = findViewById(R.id.sourceBadge);
+        topClock = findViewById(R.id.topClock);
+        updateSourceBadge();
+
         searchInput = findViewById(R.id.searchInput);
         statusText = findViewById(R.id.statusText);
         groupList = findViewById(R.id.groupList);
@@ -209,7 +305,8 @@ public class MainActivity extends AppCompatActivity {
                 focusedChannel = channel;
                 resetAutoHideTimer();
             }
-        });
+        }, logoLoader, epgRepository);
+        channelAdapter.setDisplayOptions(prefs.isShowChannelLogos(), prefs.isEpgEnabled());
         channelList.setLayoutManager(new LinearLayoutManager(this));
         channelList.setAdapter(channelAdapter);
     }
@@ -221,7 +318,7 @@ public class MainActivity extends AppCompatActivity {
         Button favoriteToggleButton = findViewById(R.id.favoriteToggleButton);
 
         updateButton.setOnClickListener(v -> refreshCurrentPlaylist());
-        settingsButton.setOnClickListener(v -> showSettingsDialog());
+        settingsButton.setOnClickListener(v -> settingsController.showSettingsDialog());
         fullscreenButton.setOnClickListener(v -> {
             if (currentChannel != null) {
                 hideChrome();
@@ -287,6 +384,7 @@ public class MainActivity extends AppCompatActivity {
                 .setAudioAttributes(audioAttributes, true)
                 .setHandleAudioBecomingNoisy(true)
                 .build();
+        applyVideoQualityLimit(prefs.getMaxVideoHeight());
 
         player.addListener(new Player.Listener() {
             @Override
@@ -393,36 +491,68 @@ public class MainActivity extends AppCompatActivity {
         playerView.setPlayer(player);
     }
 
+    private void applyVideoQualityLimit(int maxHeight) {
+        if (player == null) {
+            return;
+        }
+        TrackSelectionParameters.Builder builder = player.getTrackSelectionParameters().buildUpon();
+        if (maxHeight > 0) {
+            int maxWidth = (maxHeight * 16) / 9 + 64;
+            builder.setMaxVideoSize(maxWidth, maxHeight);
+        } else {
+            builder.clearVideoSizeConstraints();
+        }
+        player.setTrackSelectionParameters(builder.build());
+    }
+
     private void refreshCurrentPlaylist() {
         String targetUrl = prefs.getPlaylistUrl();
-        if (!isHttpUrl(targetUrl)) {
+        if (!SettingsController.isHttpUrl(targetUrl)) {
             statusText.setText(R.string.invalid_playlist_url);
             return;
         }
-        loadPlaylistInternal(targetUrl, true, true);
+        loadPlaylistInternal(targetUrl, true, true, false);
     }
 
     private void loadPlaylistInternal(
             @NonNull String playlistUrl,
             boolean userInitiated,
-            boolean isRefresh) {
-        statusText.setText(isRefresh ? R.string.updating_playlist : R.string.loading_playlist);
-        playlistRepository.loadPlaylist(playlistUrl, new PlaylistRepository.Callback() {
+            boolean isRefresh,
+            boolean allowCacheFirst) {
+        if (!allowCacheFirst || allChannels.isEmpty()) {
+            statusText.setText(isRefresh ? R.string.updating_playlist : R.string.loading_playlist);
+        }
+        playlistRepository.loadPlaylist(playlistUrl, allowCacheFirst, new PlaylistRepository.Callback() {
             @Override
-            public void onSuccess(@NonNull String url, @NonNull List<Channel> channels) {
+            public void onSuccess(
+                    @NonNull String url,
+                    @NonNull M3uParser.ParsedPlaylist playlist,
+                    boolean fromCache) {
                 if (isFinishing()) {
                     return;
                 }
+                boolean wasEmpty = allChannels.isEmpty();
                 allChannels.clear();
-                allChannels.addAll(channels);
+                allChannels.addAll(playlist.channels);
+                currentEpgUrl = playlist.epgUrl;
                 prefs.savePlaylistUrl(url);
-                selectedGroupId = GROUP_ALL;
+                updateSourceBadge();
+                if (wasEmpty || userInitiated) {
+                    selectedGroupId = GROUP_ALL;
+                }
                 rebuildGroupsAndFilter();
-                if (isRefresh) {
+
+                if (isRefresh && !fromCache) {
                     Toast.makeText(
                             MainActivity.this,
-                            getString(R.string.updated_playlist_toast, channels.size()),
+                            getString(R.string.updated_playlist_toast, playlist.channels.size()),
                             Toast.LENGTH_SHORT).show();
+                }
+
+                if (prefs.isEpgEnabled() && playlist.epgUrl != null && !fromCache) {
+                    loadEpgIfAvailable(playlist.epgUrl);
+                } else if (prefs.isEpgEnabled() && playlist.epgUrl != null && fromCache && wasEmpty) {
+                    loadEpgIfAvailable(playlist.epgUrl);
                 }
 
                 String lastChannelUrl = prefs.getLastChannelUrl();
@@ -430,7 +560,7 @@ public class MainActivity extends AppCompatActivity {
                 if (targetPos < 0 && !filteredChannels.isEmpty()) {
                     targetPos = 0;
                 }
-                if (targetPos >= 0) {
+                if (targetPos >= 0 && (wasEmpty || userInitiated)) {
                     int focusPos = targetPos;
                     channelList.scrollToPosition(focusPos);
                     if (userInitiated || currentChannel == null) {
@@ -442,6 +572,16 @@ public class MainActivity extends AppCompatActivity {
                                 channelList.requestFocus();
                             }
                         });
+                    }
+                }
+
+                // Auto-play last watched channel once on app launch if enabled
+                if (!userInitiated && !hasAutoPlayedOnLaunch && currentChannel == null
+                        && prefs.isAutoPlayLastChannel() && !lastChannelUrl.isEmpty()) {
+                    Channel lastMatch = findChannelByUrl(allChannels, lastChannelUrl);
+                    if (lastMatch != null) {
+                        hasAutoPlayedOnLaunch = true;
+                        playChannel(lastMatch);
                     }
                 }
             }
@@ -486,396 +626,35 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void showSettingsDialog() {
-        mainHandler.removeCallbacks(autoHideRunnable);
-        boolean logEnabled = prefs.isErrorLogEnabled();
-        String[] options = new String[]{
-                getString(R.string.setting_play_link),
-                getString(R.string.setting_iptv_sources),
-                getString(R.string.setting_m3u_source),
-                getString(R.string.setting_update_playlist),
-                getString(logEnabled
-                        ? R.string.setting_error_log_on
-                        : R.string.setting_error_log_off),
-                getString(R.string.setting_view_error_log),
-                getString(R.string.setting_app_update, BuildConfig.VERSION_NAME)
-        };
-        AlertDialog dialog = new AlertDialog.Builder(this, R.style.GlassDialogTheme)
-                .setTitle(R.string.settings_title)
-                .setItems(options, (d, which) -> {
-                    switch (which) {
-                        case 0:
-                            showPlayDirectLinkDialog();
-                            break;
-                        case 1:
-                            showSourcesDialog();
-                            break;
-                        case 2:
-                            showAddSourceDialog();
-                            break;
-                        case 3:
-                            refreshCurrentPlaylist();
-                            break;
-                        case 4:
-                            boolean next = !prefs.isErrorLogEnabled();
-                            prefs.setErrorLogEnabled(next);
-                            Toast.makeText(
-                                    this,
-                                    next
-                                            ? R.string.error_log_enabled_toast
-                                            : R.string.error_log_disabled_toast,
-                                    Toast.LENGTH_SHORT).show();
-                            break;
-                        case 5:
-                            showErrorLogDialog();
-                            break;
-                        case 6:
-                            handleAppUpdateClick();
-                            break;
-                    }
-                })
-                .setNegativeButton(R.string.cancel, null)
-                .create();
-        dialog.setOnDismissListener(d -> scheduleAutoHide());
-        dialog.show();
-    }
-
-    private void handleAppUpdateClick() {
-        String updateUrl = prefs.getUpdateUrl();
-        if (!isHttpUrl(updateUrl)) {
-            showSetUpdateUrlDialog(true);
-        } else {
-            checkForAppUpdate(false);
-        }
-    }
-
-    private void showSetUpdateUrlDialog(boolean checkAfterSave) {
-        mainHandler.removeCallbacks(autoHideRunnable);
-        int pad = dp(16);
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(pad, pad / 2, pad, 0);
-
-        EditText updateUrlInput = new EditText(this);
-        updateUrlInput.setHint(R.string.app_update_url_hint);
-        updateUrlInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        updateUrlInput.setSingleLine(true);
-        updateUrlInput.setText(prefs.getUpdateUrl());
-        container.addView(updateUrlInput);
-
-        AlertDialog dialog = new AlertDialog.Builder(this, R.style.GlassDialogTheme)
-                .setTitle(R.string.app_update_url_title)
-                .setView(container)
-                .setPositiveButton(R.string.app_update_save_and_check, null)
-                .setNegativeButton(R.string.cancel, null)
-                .create();
-
-        dialog.setOnShowListener(d -> {
-            Button saveBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-            saveBtn.setOnClickListener(v -> {
-                String url = updateUrlInput.getText().toString().trim();
-                if (!isHttpUrl(url)) {
-                    updateUrlInput.setError(getString(R.string.invalid_playlist_url));
-                    updateUrlInput.requestFocus();
-                    return;
-                }
-                hideKeyboard(updateUrlInput);
-                prefs.setUpdateUrl(url);
-                dialog.dismiss();
-                if (checkAfterSave) {
-                    checkForAppUpdate(false);
-                }
-            });
-            updateUrlInput.requestFocus();
-        });
-        dialog.setOnDismissListener(d -> scheduleAutoHide());
-        dialog.show();
-    }
-
-    private void checkForAppUpdate(boolean silent) {
-        String updateUrl = prefs.getUpdateUrl();
-        if (!isHttpUrl(updateUrl)) {
-            if (!silent) {
-                showSetUpdateUrlDialog(true);
+    private void loadEpgIfAvailable(@NonNull String epgUrl) {
+        Set<String> neededIds = new HashSet<>();
+        for (Channel ch : allChannels) {
+            if (ch.tvgId != null && !ch.tvgId.isEmpty()) {
+                neededIds.add(ch.tvgId.toLowerCase(Locale.US));
             }
+        }
+        if (neededIds.isEmpty()) {
             return;
         }
-        if (!silent) {
-            Toast.makeText(this, R.string.app_update_checking, Toast.LENGTH_SHORT).show();
-        }
-        appUpdater.checkForUpdate(updateUrl, new AppUpdater.CheckCallback() {
-            @Override
-            public void onResult(@NonNull AppUpdater.UpdateInfo info) {
-                if (isFinishing()) {
-                    return;
-                }
-                if (info.isNewerThan(BuildConfig.VERSION_CODE)) {
-                    showUpdateAvailableDialog(info);
-                } else if (!silent) {
-                    AlertDialog dialog = new AlertDialog.Builder(MainActivity.this, R.style.GlassDialogTheme)
-                            .setTitle(getString(R.string.setting_app_update, BuildConfig.VERSION_NAME))
-                            .setMessage(getString(R.string.app_update_latest, BuildConfig.VERSION_NAME))
-                            .setNeutralButton(R.string.app_update_change_url, (d, w) -> showSetUpdateUrlDialog(true))
-                            .setNegativeButton(R.string.close, null)
-                            .create();
-                    dialog.setOnDismissListener(d -> scheduleAutoHide());
-                    dialog.show();
-                }
-            }
-
-            @Override
-            public void onError(@NonNull String message) {
-                if (isFinishing()) {
-                    return;
-                }
-                ErrorLogger.logError(MainActivity.this, "UPDATE", "Check failed: " + message, null);
-                if (!silent) {
-                    AlertDialog dialog = new AlertDialog.Builder(MainActivity.this, R.style.GlassDialogTheme)
-                            .setTitle(getString(R.string.setting_app_update, BuildConfig.VERSION_NAME))
-                            .setMessage(getString(R.string.app_update_error, message))
-                            .setNeutralButton(R.string.app_update_change_url, (d, w) -> showSetUpdateUrlDialog(true))
-                            .setNegativeButton(R.string.close, null)
-                            .create();
-                    dialog.setOnDismissListener(d -> scheduleAutoHide());
-                    dialog.show();
-                }
-            }
-        });
-    }
-
-    private void showUpdateAvailableDialog(@NonNull AppUpdater.UpdateInfo info) {
-        mainHandler.removeCallbacks(autoHideRunnable);
-        String notes = info.changelog.isEmpty() ? "" : "\n\n" + info.changelog;
-        String body = getString(
-                R.string.app_update_available_body,
-                BuildConfig.VERSION_NAME,
-                info.versionName,
-                notes);
-        AlertDialog dialog = new AlertDialog.Builder(this, R.style.GlassDialogTheme)
-                .setTitle(getString(R.string.app_update_available_title, info.versionName))
-                .setMessage(body)
-                .setPositiveButton(R.string.app_update_download_install, (d, w) -> startApkDownload(info))
-                .setNeutralButton(R.string.app_update_change_url, (d, w) -> showSetUpdateUrlDialog(true))
-                .setNegativeButton(R.string.app_update_later, null)
-                .create();
-        dialog.setOnDismissListener(d -> scheduleAutoHide());
-        dialog.show();
-    }
-
-    private void startApkDownload(@NonNull AppUpdater.UpdateInfo info) {
-        mainHandler.removeCallbacks(autoHideRunnable);
-        int pad = dp(16);
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(pad, pad / 2, pad, pad / 2);
-
-        TextView progressText = new TextView(this);
-        progressText.setTextColor(Color.parseColor("#E0EEFF"));
-        progressText.setTextSize(13f);
-        progressText.setText(getString(R.string.app_update_downloading_unknown, 0.0f));
-        container.addView(progressText);
-
-        ProgressBar progressBar = new ProgressBar(
-                this, null, android.R.attr.progressBarStyleHorizontal);
-        progressBar.setMax(100);
-        progressBar.setIndeterminate(true);
-        LinearLayout.LayoutParams barParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        barParams.topMargin = dp(10);
-        container.addView(progressBar, barParams);
-
-        AlertDialog progressDialog = new AlertDialog.Builder(this, R.style.GlassDialogTheme)
-                .setTitle(getString(R.string.app_update_downloading_title, info.versionName))
-                .setView(container)
-                .setCancelable(false)
-                .setNegativeButton(R.string.cancel, (d, w) -> appUpdater.cancelDownload())
-                .create();
-        progressDialog.setOnDismissListener(d -> scheduleAutoHide());
-        progressDialog.show();
-
-        appUpdater.downloadApk(this, info.apkUrl, new AppUpdater.DownloadCallback() {
-            @Override
-            public void onProgress(long downloadedBytes, long totalBytes) {
-                if (isFinishing() || !progressDialog.isShowing()) {
-                    return;
-                }
-                float dlMb = downloadedBytes / (1024f * 1024f);
-                if (totalBytes > 0) {
-                    int pct = (int) Math.min(100, (downloadedBytes * 100L) / totalBytes);
-                    float totalMb = totalBytes / (1024f * 1024f);
-                    progressBar.setIndeterminate(false);
-                    progressBar.setProgress(pct);
-                    progressText.setText(getString(
-                            R.string.app_update_downloading_progress, pct, dlMb, totalMb));
-                } else {
-                    progressBar.setIndeterminate(true);
-                    progressText.setText(getString(R.string.app_update_downloading_unknown, dlMb));
-                }
-            }
-
-            @Override
-            public void onSuccess(@NonNull File apkFile) {
-                if (isFinishing()) {
-                    return;
-                }
-                if (progressDialog.isShowing()) {
-                    progressDialog.dismiss();
-                }
-                boolean launched = AppUpdater.installApk(MainActivity.this, apkFile);
-                if (!launched) {
-                    pendingInstallApk = apkFile;
-                    Toast.makeText(
-                            MainActivity.this,
-                            R.string.app_update_grant_install,
-                            Toast.LENGTH_LONG).show();
-                }
-            }
-
-            @Override
-            public void onError(@NonNull String message) {
-                if (isFinishing()) {
-                    return;
-                }
-                if (progressDialog.isShowing()) {
-                    progressDialog.dismiss();
-                }
-                ErrorLogger.logError(MainActivity.this, "UPDATE", "Download failed: " + message, null);
-                Toast.makeText(
-                        MainActivity.this,
-                        getString(R.string.app_update_download_failed, message),
-                        Toast.LENGTH_LONG).show();
-            }
-        });
-    }
-
-    private void showErrorLogDialog() {
-        mainHandler.removeCallbacks(autoHideRunnable);
-        int pad = dp(14);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, pad / 2, pad, 0);
-
-        ScrollView scrollView = new ScrollView(this);
-        LinearLayout.LayoutParams scrollParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(220));
-        TextView logText = new TextView(this);
-        String logs = ErrorLogger.readLogs(this);
-        logText.setText(logs.trim().isEmpty() ? getString(R.string.error_log_empty) : logs);
-        logText.setTextColor(Color.parseColor("#D8E6F5"));
-        logText.setTextSize(11f);
-        logText.setTypeface(Typeface.MONOSPACE);
-        logText.setTextIsSelectable(true);
-        scrollView.addView(logText);
-        root.addView(scrollView, scrollParams);
-
-        LinearLayout actionRow = new LinearLayout(this);
-        actionRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        rowParams.topMargin = dp(10);
-
-        Button saveBtn = new Button(this);
-        saveBtn.setText(R.string.error_log_save);
-        saveBtn.setBackgroundResource(R.drawable.bg_button_tv);
-        saveBtn.setTextColor(Color.WHITE);
-        saveBtn.setAllCaps(false);
-
-        Button copyBtn = new Button(this);
-        copyBtn.setText(R.string.error_log_copy);
-        copyBtn.setBackgroundResource(R.drawable.bg_button_tv);
-        copyBtn.setTextColor(Color.WHITE);
-        copyBtn.setAllCaps(false);
-
-        Button clearBtn = new Button(this);
-        clearBtn.setText(R.string.error_log_clear);
-        clearBtn.setBackgroundResource(R.drawable.bg_button_tv);
-        clearBtn.setTextColor(Color.parseColor("#FF8A80"));
-        clearBtn.setAllCaps(false);
-
-        LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
-                0, dp(36), 1f);
-        LinearLayout.LayoutParams midBtnParams = new LinearLayout.LayoutParams(
-                0, dp(36), 1f);
-        midBtnParams.leftMargin = dp(6);
-        actionRow.addView(saveBtn, btnParams);
-        actionRow.addView(copyBtn, midBtnParams);
-        actionRow.addView(clearBtn, midBtnParams);
-        root.addView(actionRow, rowParams);
-
-        saveBtn.setOnClickListener(v -> {
-            String path = ErrorLogger.exportLogs(this);
-            if (path != null) {
-                Toast.makeText(this, getString(R.string.error_log_saved, path), Toast.LENGTH_LONG).show();
-            } else {
-                Toast.makeText(this, R.string.error_log_save_failed, Toast.LENGTH_SHORT).show();
-            }
-        });
-        copyBtn.setOnClickListener(v -> {
-            String current = ErrorLogger.readLogs(this);
-            if (current.trim().isEmpty()) {
-                Toast.makeText(this, R.string.error_log_empty, Toast.LENGTH_SHORT).show();
+        epgRepository.loadEpg(epgUrl, neededIds, count -> {
+            if (isFinishing()) {
                 return;
             }
-            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("TV4 IPTV Error Log", current));
-                Toast.makeText(this, R.string.error_log_copied, Toast.LENGTH_SHORT).show();
+            channelAdapter.notifyEpgChanged();
+            if (currentChannel != null && channelOsd.getVisibility() == View.VISIBLE) {
+                updateOsdEpg(currentChannel);
             }
         });
-        clearBtn.setOnClickListener(v -> {
-            ErrorLogger.clearLogs(this);
-            logText.setText(R.string.error_log_empty);
-            Toast.makeText(this, R.string.error_log_cleared, Toast.LENGTH_SHORT).show();
-        });
-
-        AlertDialog dialog = new AlertDialog.Builder(this, R.style.GlassDialogTheme)
-                .setTitle(R.string.error_log_dialog_title)
-                .setView(root)
-                .setNegativeButton(R.string.close, null)
-                .create();
-        dialog.setOnDismissListener(d -> scheduleAutoHide());
-        dialog.show();
     }
 
-    private void showPlayDirectLinkDialog() {
-        mainHandler.removeCallbacks(autoHideRunnable);
-        int pad = dp(16);
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(pad, pad / 2, pad, 0);
-
-        EditText streamInput = new EditText(this);
-        streamInput.setHint(R.string.play_link_hint);
-        streamInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        streamInput.setSingleLine(true);
-        container.addView(streamInput);
-
-        AlertDialog dialog = new AlertDialog.Builder(this, R.style.GlassDialogTheme)
-                .setTitle(R.string.play_link_dialog_title)
-                .setView(container)
-                .setPositiveButton(R.string.play_now, null)
-                .setNegativeButton(R.string.cancel, null)
-                .create();
-
-        dialog.setOnShowListener(d -> {
-            Button playNowBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-            playNowBtn.setOnClickListener(v -> {
-                String streamUrl = streamInput.getText().toString().trim();
-                if (!isValidStreamUrl(streamUrl)) {
-                    streamInput.setError(getString(R.string.invalid_stream_url));
-                    streamInput.requestFocus();
-                    return;
-                }
-                hideKeyboard(streamInput);
-                dialog.dismiss();
-                playChannel(new Channel(0, getString(R.string.direct_channel), "", streamUrl, null, null));
-            });
-            streamInput.requestFocus();
-        });
-        dialog.setOnDismissListener(d -> scheduleAutoHide());
-        dialog.show();
+    @Nullable
+    private static Channel findChannelByUrl(@NonNull List<Channel> list, @NonNull String url) {
+        for (Channel ch : list) {
+            if (url.equals(ch.url)) {
+                return ch;
+            }
+        }
+        return null;
     }
 
     private void playChannel(@NonNull Channel channel) {
@@ -901,7 +680,7 @@ public class MainActivity extends AppCompatActivity {
         statusText.setText(connectingMsg);
         updateOsd(connectingMsg);
 
-        channelAdapter.updateFavoritesAndActive(prefs.getFavoriteUrls(), channel.url);
+        channelAdapter.updateActiveChannel(prefs.getFavoriteUrls(), channel.url);
 
         pendingMimeCandidates.clear();
         pendingMimeCandidates.addAll(
@@ -926,14 +705,21 @@ public class MainActivity extends AppCompatActivity {
         }
         int index = Math.min(mimeCandidateIndex, pendingMimeCandidates.size() - 1);
         String mimeType = pendingMimeCandidates.get(index);
-        DefaultHttpDataSource.Factory httpFactory = createHttpDataSourceFactory(currentChannel);
+        HttpDataSource.Factory httpFactory = createHttpDataSourceFactory(currentChannel);
         DataSource.Factory dataSourceFactory = httpFactory;
         boolean useSoftwareClearKey = false;
         if ("clearkey".equals(currentChannel.drmScheme) && currentChannel.drmLicenseKey != null) {
-            Map<String, byte[]> keyMap = ClearKeyHelper.parseHexKeyMap(currentChannel.drmLicenseKey);
-            if (!keyMap.isEmpty()) {
-                dataSourceFactory = new CencDecryptingDataSource.Factory(httpFactory, keyMap);
+            if (ClearKeyHelper.isHttpLicenseUrl(currentChannel.drmLicenseKey)) {
+                dataSourceFactory = new CencDecryptingDataSource.Factory(
+                        this, httpFactory, Collections.emptyMap(), currentChannel.drmLicenseKey);
                 useSoftwareClearKey = true;
+            } else {
+                Map<String, byte[]> keyMap = ClearKeyHelper.parseAnyLocalKeyMap(currentChannel.drmLicenseKey);
+                if (!keyMap.isEmpty()) {
+                    dataSourceFactory = new CencDecryptingDataSource.Factory(
+                            this, httpFactory, keyMap, null);
+                    useSoftwareClearKey = true;
+                }
             }
         }
         DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(this)
@@ -955,7 +741,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void attachDrmIfNeeded(
             @NonNull DefaultMediaSourceFactory mediaSourceFactory,
-            @NonNull DefaultHttpDataSource.Factory httpFactory,
+            @NonNull HttpDataSource.Factory httpFactory,
             @NonNull Channel channel) {
         if (!"clearkey".equals(channel.drmScheme) || channel.drmLicenseKey == null) {
             return;
@@ -1005,12 +791,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @NonNull
-    private DefaultHttpDataSource.Factory createHttpDataSourceFactory(@NonNull Channel channel) {
+    private HttpDataSource.Factory createHttpDataSourceFactory(@NonNull Channel channel) {
         String ua = channel.userAgent != null ? channel.userAgent : DEFAULT_USER_AGENT;
-        DefaultHttpDataSource.Factory factory = new DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(15_000)
-                .setReadTimeoutMs(20_000)
+        OkHttpStreamDataSource.Factory factory = new OkHttpStreamDataSource.Factory(HttpClients.getSharedClient())
                 .setUserAgent(ua);
         Map<String, String> headers = new HashMap<>();
         if (channel.referrer != null && !channel.referrer.isEmpty()) {
@@ -1114,111 +897,6 @@ public class MainActivity extends AppCompatActivity {
         rebuildGroupsAndFilter();
     }
 
-    private void showSourcesDialog() {
-        mainHandler.removeCallbacks(autoHideRunnable);
-        List<AppPrefs.IptvSource> sources = prefs.getSources();
-        if (sources.isEmpty()) {
-            Toast.makeText(this, R.string.recent_empty, Toast.LENGTH_SHORT).show();
-            return;
-        }
-        String[] labels = new String[sources.size()];
-        for (int i = 0; i < sources.size(); i++) {
-            AppPrefs.IptvSource src = sources.get(i);
-            labels[i] = src.name + "\n" + src.url;
-        }
-        AlertDialog.Builder builder = new AlertDialog.Builder(this, R.style.GlassDialogTheme)
-                .setTitle(R.string.recent_dialog_title)
-                .setItems(labels, (dialog, which) -> {
-                    AppPrefs.IptvSource chosen = sources.get(which);
-                    loadPlaylistInternal(chosen.url, true, false);
-                })
-                .setNeutralButton(R.string.add_source, (dialog, which) -> showAddSourceDialog())
-                .setNegativeButton(R.string.cancel, null);
-        if (sources.size() > 1) {
-            builder.setPositiveButton(R.string.remove_source, (dialog, which) -> showRemoveSourceDialog());
-        }
-        AlertDialog dialog = builder.create();
-        dialog.setOnDismissListener(d -> scheduleAutoHide());
-        dialog.show();
-    }
-
-    private void showRemoveSourceDialog() {
-        mainHandler.removeCallbacks(autoHideRunnable);
-        List<AppPrefs.IptvSource> sources = prefs.getSources();
-        if (sources.isEmpty()) {
-            return;
-        }
-        String[] labels = new String[sources.size()];
-        for (int i = 0; i < sources.size(); i++) {
-            AppPrefs.IptvSource src = sources.get(i);
-            labels[i] = src.name + "\n" + src.url;
-        }
-        AlertDialog dialog = new AlertDialog.Builder(this, R.style.GlassDialogTheme)
-                .setTitle(R.string.remove_source_title)
-                .setItems(labels, (d, which) -> {
-                    AppPrefs.IptvSource target = sources.get(which);
-                    prefs.removeSource(target.url);
-                    Toast.makeText(
-                            this,
-                            getString(R.string.source_removed, target.name),
-                            Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton(R.string.cancel, null)
-                .create();
-        dialog.setOnDismissListener(d -> scheduleAutoHide());
-        dialog.show();
-    }
-
-    private void showAddSourceDialog() {
-        mainHandler.removeCallbacks(autoHideRunnable);
-        int pad = (int) (16 * getResources().getDisplayMetrics().density + 0.5f);
-        LinearLayout container = new LinearLayout(this);
-        container.setOrientation(LinearLayout.VERTICAL);
-        container.setPadding(pad, pad / 2, pad, 0);
-
-        EditText nameInput = new EditText(this);
-        nameInput.setHint(R.string.source_name_hint);
-        nameInput.setSingleLine(true);
-        container.addView(nameInput);
-
-        EditText linkInput = new EditText(this);
-        linkInput.setHint(R.string.source_url_hint);
-        linkInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        linkInput.setSingleLine(true);
-        LinearLayout.LayoutParams linkParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        linkParams.topMargin = pad / 2;
-        container.addView(linkInput, linkParams);
-
-        AlertDialog dialog = new AlertDialog.Builder(this, R.style.GlassDialogTheme)
-                .setTitle(R.string.add_source_title)
-                .setView(container)
-                .setPositiveButton(R.string.add_and_load, null)
-                .setNegativeButton(R.string.cancel, null)
-                .create();
-
-        dialog.setOnShowListener(d -> {
-            Button addBtn = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-            addBtn.setOnClickListener(v -> {
-                String sourceUrl = linkInput.getText().toString().trim();
-                if (!isHttpUrl(sourceUrl)) {
-                    linkInput.setError(getString(R.string.invalid_playlist_url));
-                    linkInput.requestFocus();
-                    return;
-                }
-                String sourceName = nameInput.getText().toString().trim();
-                hideKeyboard(linkInput);
-                prefs.saveSource(sourceName, sourceUrl);
-                dialog.dismiss();
-                loadPlaylistInternal(sourceUrl, true, false);
-            });
-            linkInput.requestFocus();
-        });
-        dialog.setOnDismissListener(d -> scheduleAutoHide());
-        dialog.show();
-    }
-
     private void showChrome(boolean focusActiveChannel) {
         mainHandler.removeCallbacks(autoHideRunnable);
         isChromeVisible = true;
@@ -1259,13 +937,9 @@ public class MainActivity extends AppCompatActivity {
         ViewGroup.LayoutParams raw = channelOsd.getLayoutParams();
         if (raw instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) raw;
-            lp.leftMargin = dp(sidebarOpen ? 290 : 20);
+            lp.setMarginStart(dp(sidebarOpen ? 296 : 20));
             channelOsd.setLayoutParams(lp);
         }
-    }
-
-    private int dp(int value) {
-        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
     private void scheduleAutoHide() {
@@ -1290,18 +964,73 @@ public class MainActivity extends AppCompatActivity {
         return getCurrentFocus() == searchInput;
     }
 
+    private void updateSourceBadge() {
+        if (sourceBadge != null && prefs != null) {
+            sourceBadge.setText(prefs.getActiveSourceName());
+        }
+    }
+
+    private void updateClockViews() {
+        String timeStr = new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date());
+        if (topClock != null) {
+            topClock.setText(timeStr);
+        }
+        if (osdClock != null) {
+            osdClock.setText(timeStr);
+        }
+    }
+
     private void updateOsd(@NonNull String stateText) {
         if (currentChannel == null) {
             return;
         }
-        String prefix = currentChannel.number > 0
-                ? String.format(Locale.US, "%03d  •  ", currentChannel.number)
-                : "";
-        osdChannelTitle.setText(prefix + currentChannel.name);
+        updateClockViews();
+        if (prefs.isShowChannelLogos()) {
+            logoLoader.load(currentChannel.logoUrl, osdChannelLogo);
+        } else {
+            osdChannelLogo.setVisibility(View.GONE);
+        }
+        String title = currentChannel.number > 0
+                ? getString(R.string.osd_title_numbered, currentChannel.number, currentChannel.name)
+                : currentChannel.name;
+        osdChannelTitle.setText(title);
         osdChannelMeta.setText(buildOsdMeta(currentChannel, stateText));
+        updateOsdEpg(currentChannel);
+
         channelOsd.setVisibility(View.VISIBLE);
         mainHandler.removeCallbacks(osdHideRunnable);
         mainHandler.postDelayed(osdHideRunnable, OSD_HIDE_DELAY_MS);
+    }
+
+    private void updateOsdEpg(@NonNull Channel channel) {
+        if (!prefs.isEpgEnabled() || channel.tvgId == null) {
+            osdEpgBox.setVisibility(View.GONE);
+            return;
+        }
+        long nowMs = System.currentTimeMillis();
+        EpgRepository.NowNext nn = epgRepository.getNowAndNext(channel.tvgId, nowMs);
+        if (nn == null || (nn.current == null && nn.next == null)) {
+            osdEpgBox.setVisibility(View.GONE);
+            return;
+        }
+        osdEpgBox.setVisibility(View.VISIBLE);
+        if (nn.current != null) {
+            String range = EpgRepository.formatTimeRange(nn.current.startMs, nn.current.stopMs);
+            osdEpgNow.setText(getString(R.string.epg_now, range, nn.current.title));
+            osdEpgNow.setVisibility(View.VISIBLE);
+            osdEpgProgress.setProgress(nn.getProgressPercent(nowMs));
+            osdEpgProgress.setVisibility(View.VISIBLE);
+        } else {
+            osdEpgNow.setVisibility(View.GONE);
+            osdEpgProgress.setVisibility(View.GONE);
+        }
+        if (nn.next != null) {
+            String nextRange = EpgRepository.formatTimeRange(nn.next.startMs, nn.next.stopMs);
+            osdEpgNext.setText(getString(R.string.epg_next, nextRange, nn.next.title));
+            osdEpgNext.setVisibility(View.VISIBLE);
+        } else {
+            osdEpgNext.setVisibility(View.GONE);
+        }
     }
 
     @NonNull
@@ -1329,12 +1058,7 @@ public class MainActivity extends AppCompatActivity {
         int currentIndex = currentChannel != null
                 ? channelAdapter.findPositionByUrl(currentChannel.url)
                 : -1;
-        int nextIndex;
-        if (currentIndex < 0) {
-            nextIndex = 0;
-        } else {
-            nextIndex = (currentIndex + delta + list.size()) % list.size();
-        }
+        int nextIndex = currentIndex < 0 ? 0 : (currentIndex + delta + list.size()) % list.size();
         playChannel(list.get(nextIndex));
     }
 
@@ -1451,35 +1175,21 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private boolean isHttpUrl(@NonNull String value) {
-        if (value.isEmpty()) {
-            return false;
-        }
-        try {
-            String scheme = new URL(value).getProtocol().toLowerCase(Locale.US);
-            return "http".equals(scheme) || "https".equals(scheme);
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    private boolean isValidStreamUrl(@NonNull String value) {
-        if (value.isEmpty()) {
-            return false;
-        }
-        String lower = value.toLowerCase(Locale.US);
-        return lower.startsWith("http://")
-                || lower.startsWith("https://")
-                || lower.startsWith("rtsp://");
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        updateClockViews();
         if (pendingInstallApk != null && pendingInstallApk.exists()) {
             File apk = pendingInstallApk;
             pendingInstallApk = null;
-            AppUpdater.installApk(this, apk);
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                    || getPackageManager().canRequestPackageInstalls()) {
+                AppUpdater.installApk(this, apk);
+            }
         }
     }
 
@@ -1494,7 +1204,10 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         mainHandler.removeCallbacksAndMessages(null);
+        settingsController.shutdown();
         playlistRepository.shutdown();
+        epgRepository.shutdown();
+        logoLoader.shutdown();
         if (appUpdater != null) {
             appUpdater.shutdown();
         }

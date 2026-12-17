@@ -17,6 +17,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class M3uParser {
+    private static final Pattern EPG_URL_PATTERN = Pattern.compile(
+            "(?:^|\\s)(?:url-tvg|x-tvg-url)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^,\\s]*))",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern TVG_ID_PATTERN = Pattern.compile(
+            "(?:^|\\s)tvg-id\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^,\\s]*))",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern TVG_LOGO_PATTERN = Pattern.compile(
+            "(?:^|\\s)tvg-logo\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^,\\s]*))",
+            Pattern.CASE_INSENSITIVE);
     private static final Pattern NAME_PATTERN = Pattern.compile(
             "(?:^|\\s)tvg-name\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^,\\s]*))",
             Pattern.CASE_INSENSITIVE);
@@ -39,16 +48,39 @@ public final class M3uParser {
     public static final class CancelledException extends IOException {
     }
 
+    public static final class ParsedPlaylist {
+        @NonNull
+        public final List<Channel> channels;
+        @Nullable
+        public final String epgUrl;
+
+        public ParsedPlaylist(@NonNull List<Channel> channels, @Nullable String epgUrl) {
+            this.channels = channels;
+            this.epgUrl = epgUrl;
+        }
+    }
+
     @NonNull
     public static List<Channel> parse(
             @NonNull String playlistUrl,
             @NonNull BufferedReader reader,
             @NonNull AtomicBoolean cancelled) throws IOException {
+        return parseWithMeta(playlistUrl, reader, cancelled).channels;
+    }
+
+    @NonNull
+    public static ParsedPlaylist parseWithMeta(
+            @NonNull String playlistUrl,
+            @NonNull BufferedReader reader,
+            @NonNull AtomicBoolean cancelled) throws IOException {
         List<Channel> result = new ArrayList<>();
         URL baseUrl = new URL(playlistUrl);
+        String epgUrl = null;
 
         String pendingName = null;
         String pendingGroup = "";
+        String pendingTvgId = null;
+        String pendingLogoUrl = null;
         String pendingUserAgent = null;
         String pendingReferrer = null;
         String pendingOrigin = null;
@@ -72,7 +104,32 @@ public final class M3uParser {
             if (line.isEmpty()) {
                 continue;
             }
+            if (line.startsWith("#EXTM3U")) {
+                if (epgUrl == null) {
+                    String foundEpg = firstMatch(EPG_URL_PATTERN, line.substring(7), "");
+                    if (!foundEpg.isEmpty()) {
+                        // Some playlists separate multiple EPG URLs with commas; pick the first HTTP(S) one
+                        String[] parts = foundEpg.split(",");
+                        for (String p : parts) {
+                            String trimmed = p.trim();
+                            if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                                epgUrl = trimmed;
+                                break;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             if (line.startsWith("#EXTINF:")) {
+                // Reset all pending per-channel overrides to prevent stale metadata leaking across entries
+                pendingUserAgent = null;
+                pendingReferrer = null;
+                pendingOrigin = null;
+                pendingManifestType = null;
+                pendingDrmScheme = null;
+                pendingDrmLicenseKey = null;
+
                 String metadata = line.substring(8);
                 int comma = findTitleComma(metadata);
                 String attributes = comma >= 0 ? metadata.substring(0, comma) : metadata;
@@ -81,6 +138,8 @@ public final class M3uParser {
                 String tvgName = firstMatch(NAME_PATTERN, attributes, "");
                 pendingName = fallbackName.isEmpty() ? tvgName : fallbackName;
                 pendingGroup = firstMatch(GROUP_PATTERN, attributes, "");
+                pendingTvgId = emptyToNull(firstMatch(TVG_ID_PATTERN, attributes, ""));
+                pendingLogoUrl = emptyToNull(firstMatch(TVG_LOGO_PATTERN, attributes, ""));
 
                 String attrUa = firstMatch(UA_PATTERN, attributes, "");
                 if (!attrUa.isEmpty()) {
@@ -181,13 +240,17 @@ public final class M3uParser {
                         emptyToNull(pendingOrigin),
                         emptyToNull(pendingManifestType),
                         emptyToNull(pendingDrmScheme),
-                        emptyToNull(pendingDrmLicenseKey)));
+                        emptyToNull(pendingDrmLicenseKey),
+                        emptyToNull(pendingTvgId),
+                        emptyToNull(pendingLogoUrl)));
             } catch (Exception ignored) {
                 // Skip malformed stream URL lines rather than failing the whole playlist
             }
 
             pendingName = null;
             pendingGroup = "";
+            pendingTvgId = null;
+            pendingLogoUrl = null;
             pendingUserAgent = null;
             pendingReferrer = null;
             pendingOrigin = null;
@@ -195,7 +258,7 @@ public final class M3uParser {
             pendingDrmScheme = null;
             pendingDrmLicenseKey = null;
         }
-        return result;
+        return new ParsedPlaylist(result, epgUrl);
     }
 
     private static final class HeaderOverrides {

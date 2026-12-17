@@ -6,6 +6,8 @@ import android.content.SharedPreferences;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.tv44.iptv.BuildConfig;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -30,6 +32,10 @@ public final class AppPrefs {
     private static final String KEY_LAST_CHANNEL_URL = "last_channel_url";
     private static final String KEY_ERROR_LOG_ENABLED = "error_log_enabled";
     private static final String KEY_UPDATE_URL = "app_update_url";
+    private static final String KEY_AUTO_PLAY_LAST = "auto_play_last_channel";
+    private static final String KEY_MAX_VIDEO_HEIGHT = "max_video_height";
+    private static final String KEY_SHOW_LOGOS = "show_channel_logos";
+    private static final String KEY_EPG_ENABLED = "epg_enabled";
     private static final int MAX_SOURCES = 12;
 
     public static final class IptvSource {
@@ -55,6 +61,13 @@ public final class AppPrefs {
     public String getPlaylistUrl() {
         String saved = prefs.getString(KEY_PLAYLIST_URL, "").trim();
         return saved.isEmpty() ? DEFAULT_PLAYLIST_URL : saved;
+    }
+
+    @NonNull
+    public String getActiveSourceName() {
+        String currentUrl = getPlaylistUrl();
+        String found = findSourceName(currentUrl);
+        return found != null && !found.isEmpty() ? found : deriveNameFromUrl(currentUrl);
     }
 
     public void savePlaylistUrl(@NonNull String url) {
@@ -138,6 +151,11 @@ public final class AppPrefs {
         if (!containsUrl(list, DEFAULT_PLAYLIST_URL)) {
             list.add(new IptvSource(DEFAULT_SOURCE_NAME, DEFAULT_PLAYLIST_URL));
         }
+        String extraUrl = BuildConfig.EXTRA_SOURCE_URL != null ? BuildConfig.EXTRA_SOURCE_URL.trim() : "";
+        String extraName = BuildConfig.EXTRA_SOURCE_NAME != null ? BuildConfig.EXTRA_SOURCE_NAME.trim() : "";
+        if (!extraUrl.isEmpty() && !containsUrl(list, extraUrl)) {
+            list.add(new IptvSource(extraName.isEmpty() ? deriveNameFromUrl(extraUrl) : extraName, extraUrl));
+        }
         return list;
     }
 
@@ -176,6 +194,39 @@ public final class AppPrefs {
 
     public void setErrorLogEnabled(boolean enabled) {
         prefs.edit().putBoolean(KEY_ERROR_LOG_ENABLED, enabled).apply();
+    }
+
+    public boolean isAutoPlayLastChannel() {
+        return prefs.getBoolean(KEY_AUTO_PLAY_LAST, true);
+    }
+
+    public void setAutoPlayLastChannel(boolean enabled) {
+        prefs.edit().putBoolean(KEY_AUTO_PLAY_LAST, enabled).apply();
+    }
+
+    /** 0 = Auto (unlimited), otherwise 1080, 720, or 480. */
+    public int getMaxVideoHeight() {
+        return prefs.getInt(KEY_MAX_VIDEO_HEIGHT, 0);
+    }
+
+    public void setMaxVideoHeight(int maxHeight) {
+        prefs.edit().putInt(KEY_MAX_VIDEO_HEIGHT, Math.max(0, maxHeight)).apply();
+    }
+
+    public boolean isShowChannelLogos() {
+        return prefs.getBoolean(KEY_SHOW_LOGOS, true);
+    }
+
+    public void setShowChannelLogos(boolean enabled) {
+        prefs.edit().putBoolean(KEY_SHOW_LOGOS, enabled).apply();
+    }
+
+    public boolean isEpgEnabled() {
+        return prefs.getBoolean(KEY_EPG_ENABLED, true);
+    }
+
+    public void setEpgEnabled(boolean enabled) {
+        prefs.edit().putBoolean(KEY_EPG_ENABLED, enabled).apply();
     }
 
     @NonNull
@@ -228,6 +279,11 @@ public final class AppPrefs {
     private static String deriveNameFromUrl(@NonNull String url) {
         if (DEFAULT_PLAYLIST_URL.equals(url)) {
             return DEFAULT_SOURCE_NAME;
+        }
+        String extraUrl = BuildConfig.EXTRA_SOURCE_URL != null ? BuildConfig.EXTRA_SOURCE_URL.trim() : "";
+        String extraName = BuildConfig.EXTRA_SOURCE_NAME != null ? BuildConfig.EXTRA_SOURCE_NAME.trim() : "";
+        if (!extraUrl.isEmpty() && extraUrl.equals(url) && !extraName.isEmpty()) {
+            return extraName;
         }
         try {
             String host = new URL(url).getHost();

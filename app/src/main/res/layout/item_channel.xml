@@ -8,24 +8,35 @@
     android:focusable="true"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingLeft="8dp"
+    android:paddingStart="6dp"
     android:paddingTop="5dp"
-    android:paddingRight="8dp"
+    android:paddingEnd="8dp"
     android:paddingBottom="5dp">
 
     <TextView
         android:id="@+id/channelNumber"
-        android:layout_width="30dp"
+        android:layout_width="28dp"
         android:layout_height="wrap_content"
         android:gravity="center"
         android:textColor="@color/tv_text_muted"
         android:textSize="11sp"
         android:textStyle="bold" />
 
+    <ImageView
+        android:id="@+id/channelLogo"
+        android:layout_width="32dp"
+        android:layout_height="22dp"
+        android:layout_marginStart="4dp"
+        android:background="@drawable/bg_logo_slot"
+        android:contentDescription="@string/logo_desc"
+        android:padding="2dp"
+        android:scaleType="fitCenter"
+        android:visibility="gone" />
+
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="6dp"
+        android:layout_marginStart="6dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
@@ -36,7 +47,7 @@
             android:ellipsize="end"
             android:singleLine="true"
             android:textColor="@color/tv_text_primary"
-            android:textSize="14sp"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
         <TextView
@@ -46,15 +57,25 @@
             android:ellipsize="end"
             android:singleLine="true"
             android:textColor="@color/tv_teal"
-            android:textSize="10sp" />
+            android:textSize="11sp" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/channelPlaying"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="4dp"
+        android:text="@string/playing_symbol"
+        android:textColor="@color/tv_teal"
+        android:textSize="12sp"
+        android:visibility="gone" />
 
     <TextView
         android:id="@+id/channelFavorite"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginLeft="4dp"
-        android:text="★"
+        android:layout_marginStart="4dp"
+        android:text="@string/star_symbol"
         android:textColor="@color/tv_gold"
         android:textSize="12sp"
         android:visibility="gone" />

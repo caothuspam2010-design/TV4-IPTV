@@ -23,6 +23,10 @@ public final class Channel {
     public final String drmScheme;
     @Nullable
     public final String drmLicenseKey;
+    @Nullable
+    public final String tvgId;
+    @Nullable
+    public final String logoUrl;
 
     public Channel(
             int number,
@@ -31,7 +35,7 @@ public final class Channel {
             @NonNull String url,
             @Nullable String userAgent,
             @Nullable String referrer) {
-        this(number, name, group, url, userAgent, referrer, null, null, null, null);
+        this(number, name, group, url, userAgent, referrer, null, null, null, null, null, null);
     }
 
     public Channel(
@@ -44,7 +48,9 @@ public final class Channel {
             @Nullable String origin,
             @Nullable String manifestType,
             @Nullable String drmScheme,
-            @Nullable String drmLicenseKey) {
+            @Nullable String drmLicenseKey,
+            @Nullable String tvgId,
+            @Nullable String logoUrl) {
         this.number = number;
         this.name = name;
         this.group = group;
@@ -55,6 +61,8 @@ public final class Channel {
         this.manifestType = manifestType;
         this.drmScheme = drmScheme;
         this.drmLicenseKey = drmLicenseKey;
+        this.tvgId = tvgId;
+        this.logoUrl = logoUrl;
     }
 
     @NonNull

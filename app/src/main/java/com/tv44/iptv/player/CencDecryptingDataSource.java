@@ -1,5 +1,6 @@
 package com.tv44.iptv.player;
 
+import android.content.Context;
 import android.net.Uri;
 
 import androidx.annotation.NonNull;
@@ -10,41 +11,109 @@ import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.TransferListener;
 
+import com.tv44.iptv.logging.ErrorLogger;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
 /**
  * Media3 DataSource wrapper that buffers DASH MPD manifests and fMP4 segments (init/media),
- * strips ContentProtection tags from MPD XML, and decrypts CENC AES-128-CTR segments in software
- * using ClearKey keys before handing plaintext bytes to ExoPlayer.
+ * strips ContentProtection tags from MPD XML, lazily fetches remote ClearKey JWK JSON with retry
+ * on transient failures, and decrypts CENC AES-128-CTR segments in software.
  */
 @UnstableApi
 public final class CencDecryptingDataSource implements DataSource {
     private static final int MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_LICENSE_BYTES = 64 * 1024;
+    private static final int MAX_LICENSE_ATTEMPTS = 3;
 
     public static final class Factory implements DataSource.Factory {
+        @Nullable
+        private final Context appContext;
         private final DataSource.Factory upstreamFactory;
         private final CencMp4Decryptor.CencState sharedState;
+        @Nullable
+        private final String remoteLicenseUrl;
+        private final Object licenseLock = new Object();
+        private volatile boolean remoteLicenseLoaded;
+        private int licenseAttempts = 0;
 
         public Factory(
+                @Nullable Context context,
                 @NonNull DataSource.Factory upstreamFactory,
-                @NonNull Map<String, byte[]> kidToKey) {
+                @NonNull Map<String, byte[]> kidToKey,
+                @Nullable String remoteLicenseUrl) {
+            this.appContext = context != null ? context.getApplicationContext() : null;
             this.upstreamFactory = upstreamFactory;
             this.sharedState = new CencMp4Decryptor.CencState(kidToKey);
+            this.remoteLicenseUrl = remoteLicenseUrl;
+            this.remoteLicenseLoaded = (remoteLicenseUrl == null || remoteLicenseUrl.isEmpty());
+        }
+
+        void ensureKeysLoaded() {
+            if (remoteLicenseLoaded || remoteLicenseUrl == null) {
+                return;
+            }
+            synchronized (licenseLock) {
+                if (remoteLicenseLoaded || licenseAttempts >= MAX_LICENSE_ATTEMPTS) {
+                    return;
+                }
+                licenseAttempts++;
+                DataSource keyDs = upstreamFactory.createDataSource();
+                try {
+                    keyDs.open(new DataSpec(Uri.parse(remoteLicenseUrl)));
+                    ByteArrayOutputStream out = new ByteArrayOutputStream(1024);
+                    byte[] buf = new byte[2048];
+                    int n;
+                    while ((n = keyDs.read(buf, 0, buf.length)) != C.RESULT_END_OF_INPUT) {
+                        if (out.size() + n > MAX_LICENSE_BYTES) {
+                            break;
+                        }
+                        out.write(buf, 0, n);
+                    }
+                    String text = new String(out.toByteArray(), StandardCharsets.UTF_8);
+                    Map<String, byte[]> fetched = ClearKeyHelper.parseAnyLocalKeyMap(text);
+                    if (!fetched.isEmpty()) {
+                        sharedState.addKeys(fetched);
+                        remoteLicenseLoaded = true;
+                    } else if (appContext != null) {
+                        ErrorLogger.logError(
+                                appContext,
+                                "DRM",
+                                "Empty ClearKey response (attempt " + licenseAttempts + ") from " + remoteLicenseUrl,
+                                null);
+                    }
+                } catch (Exception e) {
+                    if (appContext != null) {
+                        ErrorLogger.logError(
+                                appContext,
+                                "DRM",
+                                "Failed to fetch ClearKey (attempt " + licenseAttempts + ") from " + remoteLicenseUrl,
+                                e);
+                    }
+                } finally {
+                    try {
+                        keyDs.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
         }
 
         @NonNull
         @Override
         public DataSource createDataSource() {
-            return new CencDecryptingDataSource(upstreamFactory.createDataSource(), sharedState);
+            return new CencDecryptingDataSource(upstreamFactory.createDataSource(), sharedState, this);
         }
     }
 
     private final DataSource upstream;
     private final CencMp4Decryptor.CencState state;
+    private final Factory factory;
 
     @Nullable
     private byte[] buffer;
@@ -56,9 +125,11 @@ public final class CencDecryptingDataSource implements DataSource {
 
     CencDecryptingDataSource(
             @NonNull DataSource upstream,
-            @NonNull CencMp4Decryptor.CencState state) {
+            @NonNull CencMp4Decryptor.CencState state,
+            @NonNull Factory factory) {
         this.upstream = upstream;
         this.state = state;
+        this.factory = factory;
     }
 
     @Override
@@ -68,7 +139,8 @@ public final class CencDecryptingDataSource implements DataSource {
 
     @Override
     public long open(@NonNull DataSpec dataSpec) throws IOException {
-        // Fetch full resource (or requested range) from upstream, then decrypt if MPD/fMP4.
+        factory.ensureKeysLoaded();
+
         DataSpec fetchSpec = dataSpec.position > 0
                 ? dataSpec.buildUpon().setPosition(0).setLength(C.LENGTH_UNSET).build()
                 : dataSpec;
@@ -93,7 +165,8 @@ public final class CencDecryptingDataSource implements DataSource {
             }
         }
 
-        byte[] transformed = CencMp4Decryptor.transformIfNeeded(baos.toByteArray(), state);
+        String uriForTrack = lastUri != null ? lastUri.toString() : dataSpec.uri.toString();
+        byte[] transformed = CencMp4Decryptor.transformIfNeeded(baos.toByteArray(), state, uriForTrack);
         int start = (int) Math.min(dataSpec.position, transformed.length);
         int end = dataSpec.length == C.LENGTH_UNSET
                 ? transformed.length

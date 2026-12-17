@@ -1,6 +1,6 @@
 {
-  "versionCode": 14,
-  "versionName": "2.12",
-  "apkUrl": "https://github.com/caothuspam2010-design/TV4-IPTV/releases/download/v2.12/TV4-IPTV-v2.12.apk",
-  "changelog": "- Thay mới toàn bộ biểu tượng (App Icon) & Android TV Banner phong cách kính mờ hiện đại\n- Tinh chỉnh giao diện gương: thêm logo nhỏ, nhãn nguồn IPTV đang dùng, huy hiệu ● LIVE trên OSD và dấu ▶ kênh đang phát\n- Tối ưu hiệu năng layout, dọn tài nguyên thừa và sửa lỗi vòng lặp cấp quyền cài đặt trên Android 8+"
+  "versionCode": 15,
+  "versionName": "3.0",
+  "apkUrl": "https://github.com/caothuspam2010-design/TV4-IPTV/releases/download/v3.0/TV4-IPTV-v3.0.apk",
+  "changelog": "- Cache playlist M3U offline + nén GZIP giúp mở app hiện kênh tức thì\n- Nâng cấp mạng OkHttp + DNS dự phòng (Cloudflare 1.1.1.1 / Google 8.8.8.8 DoH)\n- Hiển thị Logo kênh (tvg-logo), Lịch phát sóng EPG (Đang chiếu / Tiếp theo / Thanh tiến trình) và Đồng hồ\n- Nhập nguồn IPTV từ điện thoại bằng Quét mã QR qua Wi-Fi nội bộ (LAN)\n- Tùy chọn Tự phát kênh gần nhất & Giới hạn chất lượng video tối đa (1080p/720p/480p cho TV Android 4.4)\n- Vá lỗi kẹt khóa ClearKey khi mạng chập chờn và lỗi dính metadata kênh trong M3U"
 }

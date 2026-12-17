@@ -2,6 +2,21 @@ plugins {
     id 'com.android.application'
 }
 
+def localProps = new Properties()
+def localPropsFile = rootProject.file('local.properties')
+if (localPropsFile.exists()) {
+    localPropsFile.withInputStream { localProps.load(it) }
+}
+def extraSourceName = (localProps.getProperty('tv4.extraSourceName', '') ?: '').replace('\\', '\\\\').replace('"', '\\"')
+def extraSourceUrl = (localProps.getProperty('tv4.extraSourceUrl', '') ?: '').replace('\\', '\\\\').replace('"', '\\"')
+
+configurations.all {
+    resolutionStrategy {
+        force 'com.squareup.okhttp3:okhttp:3.12.13'
+        force 'com.squareup.okio:okio:1.17.5'
+    }
+}
+
 android {
     namespace 'com.tv44.iptv'
     compileSdk 34
@@ -10,9 +25,12 @@ android {
         applicationId 'com.tv44.iptv'
         minSdk 19
         targetSdk 34
-        versionCode 12
-        versionName '2.10'
+        versionCode 15
+        versionName '3.0'
         multiDexEnabled true
+
+        buildConfigField 'String', 'EXTRA_SOURCE_NAME', "\"${extraSourceName}\""
+        buildConfigField 'String', 'EXTRA_SOURCE_URL', "\"${extraSourceUrl}\""
     }
 
     buildTypes {
@@ -58,6 +76,7 @@ dependencies {
     implementation 'androidx.core:core:1.12.0'
     implementation 'androidx.recyclerview:recyclerview:1.3.2'
     implementation 'org.conscrypt:conscrypt-android:2.5.3'
+    implementation 'com.squareup.okhttp3:okhttp:3.12.13'
 
     implementation "androidx.media3:media3-exoplayer:$media3Version"
     implementation "androidx.media3:media3-exoplayer-hls:$media3Version"

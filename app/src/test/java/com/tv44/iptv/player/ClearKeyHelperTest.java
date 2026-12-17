@@ -25,5 +25,10 @@ public class ClearKeyHelperTest {
         assertNull(ClearKeyHelper.buildClearKeyJwkJson("not-a-key"));
         assertTrue(ClearKeyHelper.isHttpLicenseUrl("https://license.example.com/ck"));
         assertFalse(ClearKeyHelper.isHttpLicenseUrl("a7c942778e874d43be92b8d0a0cd11b4:6d54358306571658ffdb952c6560688b"));
+
+        String jwkPayload = "{\"keys\":[{\"kty\":\"oct\",\"kid\":\"pOWHzfzITZancmgEkMMfJQ\",\"k\":\"L5X4vft1TPGiVmsLDHbMhg\"}],\"type\":\"temporary\"}";
+        java.util.Map<String, byte[]> parsed = ClearKeyHelper.parseJwkKeyMap(jwkPayload);
+        assertEquals(1, parsed.size());
+        assertEquals(16, parsed.values().iterator().next().length);
     }
 }

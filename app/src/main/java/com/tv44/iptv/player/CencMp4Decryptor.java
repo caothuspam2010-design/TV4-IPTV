@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 import javax.crypto.Cipher;
@@ -35,28 +36,56 @@ public final class CencMp4Decryptor {
             (byte) 0xA2, 0x44, 0x6C, 0x42, 0x7C, 0x64, (byte) 0x8D, (byte) 0xF4
     };
 
+    public static final class TrackInfo {
+        public final int ivSize;
+        public final int defaultSampleSize;
+        @Nullable
+        public final String kidHex;
+
+        public TrackInfo(int ivSize, int defaultSampleSize, @Nullable String kidHex) {
+            this.ivSize = ivSize;
+            this.defaultSampleSize = defaultSampleSize;
+            this.kidHex = kidHex;
+        }
+    }
+
     public static final class CencState {
         @NonNull
-        public final Map<String, byte[]> kidToKey;
+        public final ConcurrentHashMap<String, byte[]> kidToKey = new ConcurrentHashMap<>();
+        @NonNull
+        public final ConcurrentHashMap<String, TrackInfo> trackByPrefix = new ConcurrentHashMap<>();
         @Nullable
-        public final byte[] fallbackKey;
+        public volatile byte[] fallbackKey;
         public volatile int defaultIvSize = 8;
         public volatile int defaultSampleSize = 0;
         @Nullable
         public volatile String activeKidHex = null;
 
-        public CencState(@NonNull Map<String, byte[]> kidToKey) {
-            this.kidToKey = Collections.unmodifiableMap(kidToKey);
-            byte[] first = null;
-            for (byte[] v : kidToKey.values()) {
-                first = v;
-                break;
+        public CencState(@NonNull Map<String, byte[]> initialKeys) {
+            addKeys(initialKeys);
+        }
+
+        public void addKeys(@NonNull Map<String, byte[]> keys) {
+            kidToKey.putAll(keys);
+            if (fallbackKey == null) {
+                for (byte[] v : keys.values()) {
+                    fallbackKey = v;
+                    break;
+                }
             }
-            this.fallbackKey = first;
         }
 
         @Nullable
-        public byte[] resolveKey() {
+        public byte[] resolveKey(@Nullable String trackPrefix) {
+            if (trackPrefix != null) {
+                TrackInfo info = trackByPrefix.get(trackPrefix);
+                if (info != null && info.kidHex != null) {
+                    byte[] matched = kidToKey.get(info.kidHex);
+                    if (matched != null) {
+                        return matched;
+                    }
+                }
+            }
             String kid = activeKidHex;
             if (kid != null) {
                 byte[] matched = kidToKey.get(kid);
@@ -66,6 +95,26 @@ public final class CencMp4Decryptor {
             }
             return fallbackKey;
         }
+
+        public int resolveIvSize(@Nullable String trackPrefix) {
+            if (trackPrefix != null) {
+                TrackInfo info = trackByPrefix.get(trackPrefix);
+                if (info != null && (info.ivSize == 8 || info.ivSize == 16)) {
+                    return info.ivSize;
+                }
+            }
+            return defaultIvSize;
+        }
+
+        public int resolveDefaultSampleSize(@Nullable String trackPrefix) {
+            if (trackPrefix != null) {
+                TrackInfo info = trackByPrefix.get(trackPrefix);
+                if (info != null && info.defaultSampleSize > 0) {
+                    return info.defaultSampleSize;
+                }
+            }
+            return defaultSampleSize;
+        }
     }
 
     private CencMp4Decryptor() {
@@ -73,21 +122,49 @@ public final class CencMp4Decryptor {
 
     @NonNull
     public static byte[] transformIfNeeded(@NonNull byte[] data, @NonNull CencState state) {
+        return transformIfNeeded(data, state, null);
+    }
+
+    @NonNull
+    public static byte[] transformIfNeeded(
+            @NonNull byte[] data,
+            @NonNull CencState state,
+            @Nullable String uriString) {
         if (data.length < 8) {
             return data;
         }
         if (looksLikeMpdXml(data)) {
             return stripMpdContentProtection(data);
         }
+        String trackPrefix = extractTrackPrefix(uriString);
         if (hasTopLevelBox(data, "moov")) {
-            decryptInitSegmentInPlace(data, state);
+            decryptInitSegmentInPlace(data, state, trackPrefix);
             return data;
         }
         if (hasTopLevelBox(data, "moof")) {
-            decryptMediaSegmentInPlace(data, state);
+            decryptMediaSegmentInPlace(data, state, trackPrefix);
             return data;
         }
         return data;
+    }
+
+    @Nullable
+    static String extractTrackPrefix(@Nullable String uriString) {
+        if (uriString == null || uriString.isEmpty()) {
+            return null;
+        }
+        int q = uriString.indexOf('?');
+        String path = q >= 0 ? uriString.substring(0, q) : uriString;
+        int slash = path.lastIndexOf('/');
+        String file = slash >= 0 ? path.substring(slash + 1) : path;
+        int sep = file.indexOf('_');
+        if (sep <= 0) {
+            sep = file.indexOf('-');
+        }
+        if (sep > 0) {
+            return file.substring(0, sep).toLowerCase(Locale.US);
+        }
+        return slash > 0 ? path.substring(0, slash).toLowerCase(Locale.US) : null;
     }
 
     @NonNull
@@ -98,7 +175,12 @@ public final class CencMp4Decryptor {
         return stripped.getBytes(StandardCharsets.UTF_8);
     }
 
-    public static void decryptInitSegmentInPlace(@NonNull byte[] data, @NonNull CencState state) {
+    public static void decryptInitSegmentInPlace(
+            @NonNull byte[] data,
+            @NonNull CencState state,
+            @Nullable String trackPrefix) {
+        int[] parsedMeta = new int[]{state.defaultIvSize, 0};
+        String[] parsedKid = new String[]{null};
         int pos = 0;
         while (pos + 8 <= data.length) {
             int size = readBoxSize(data, pos, data.length);
@@ -107,16 +189,24 @@ public final class CencMp4Decryptor {
             }
             String type = readType(data, pos + 4);
             if ("moov".equals(type)) {
-                processMoov(data, pos + 8, pos + size, state);
+                processMoov(data, pos + 8, pos + size, state, parsedMeta, parsedKid);
             } else if ("pssh".equals(type)) {
                 writeType(data, pos + 4, "free");
             }
             pos += size;
         }
+        if (trackPrefix != null) {
+            state.trackByPrefix.put(
+                    trackPrefix,
+                    new TrackInfo(parsedMeta[0], parsedMeta[1], parsedKid[0]));
+        }
     }
 
-    public static void decryptMediaSegmentInPlace(@NonNull byte[] data, @NonNull CencState state) {
-        byte[] key = state.resolveKey();
+    public static void decryptMediaSegmentInPlace(
+            @NonNull byte[] data,
+            @NonNull CencState state,
+            @Nullable String trackPrefix) {
+        byte[] key = state.resolveKey(trackPrefix);
         if (key == null || key.length != 16) {
             return;
         }
@@ -134,7 +224,7 @@ public final class CencMp4Decryptor {
                 currentMoofStart = pos;
                 currentMoofEnd = pos + size;
             } else if ("mdat".equals(type) && currentMoofStart >= 0) {
-                decryptMoofMdat(data, currentMoofStart, currentMoofEnd, pos, pos + size, key, state);
+                decryptMoofMdat(data, currentMoofStart, currentMoofEnd, pos, pos + size, key, state, trackPrefix);
                 currentMoofStart = -1;
             } else if ("pssh".equals(type)) {
                 writeType(data, pos + 4, "free");
@@ -143,7 +233,13 @@ public final class CencMp4Decryptor {
         }
     }
 
-    private static void processMoov(@NonNull byte[] data, int start, int end, @NonNull CencState state) {
+    private static void processMoov(
+            @NonNull byte[] data,
+            int start,
+            int end,
+            @NonNull CencState state,
+            @NonNull int[] parsedMeta,
+            @NonNull String[] parsedKid) {
         int p = start;
         while (p + 8 <= end) {
             int sz = readBoxSize(data, p, end);
@@ -152,11 +248,11 @@ public final class CencMp4Decryptor {
             }
             String typ = readType(data, p + 4);
             if ("trak".equals(typ) || "mdia".equals(typ) || "minf".equals(typ) || "stbl".equals(typ)) {
-                processMoov(data, p + 8, p + sz, state);
+                processMoov(data, p + 8, p + sz, state, parsedMeta, parsedKid);
             } else if ("mvex".equals(typ)) {
-                processMvex(data, p + 8, p + sz, state);
+                processMvex(data, p + 8, p + sz, state, parsedMeta);
             } else if ("stsd".equals(typ) && sz >= 16) {
-                processStsd(data, p + 16, p + sz, state);
+                processStsd(data, p + 16, p + sz, state, parsedMeta, parsedKid);
             } else if ("pssh".equals(typ)) {
                 writeType(data, p + 4, "free");
             }
@@ -164,7 +260,12 @@ public final class CencMp4Decryptor {
         }
     }
 
-    private static void processMvex(@NonNull byte[] data, int start, int end, @NonNull CencState state) {
+    private static void processMvex(
+            @NonNull byte[] data,
+            int start,
+            int end,
+            @NonNull CencState state,
+            @NonNull int[] parsedMeta) {
         int p = start;
         while (p + 8 <= end) {
             int sz = readBoxSize(data, p, end);
@@ -177,13 +278,20 @@ public final class CencMp4Decryptor {
                 int defSize = readInt32(data, p + 24);
                 if (defSize > 0) {
                     state.defaultSampleSize = defSize;
+                    parsedMeta[1] = defSize;
                 }
             }
             p += sz;
         }
     }
 
-    private static void processStsd(@NonNull byte[] data, int start, int end, @NonNull CencState state) {
+    private static void processStsd(
+            @NonNull byte[] data,
+            int start,
+            int end,
+            @NonNull CencState state,
+            @NonNull int[] parsedMeta,
+            @NonNull String[] parsedKid) {
         int p = start;
         while (p + 8 <= end) {
             int sz = readBoxSize(data, p, end);
@@ -198,7 +306,7 @@ public final class CencMp4Decryptor {
                 childStart = p + 8 + 28; // AudioSampleEntry header = 28 bytes
             }
             if (childStart > 0 && childStart < p + sz) {
-                String originalFormat = findAndStripSinf(data, childStart, p + sz, state);
+                String originalFormat = findAndStripSinf(data, childStart, p + sz, state, parsedMeta, parsedKid);
                 if (originalFormat != null && originalFormat.length() == 4) {
                     writeType(data, p + 4, originalFormat);
                 }
@@ -212,7 +320,9 @@ public final class CencMp4Decryptor {
             @NonNull byte[] data,
             int start,
             int end,
-            @NonNull CencState state) {
+            @NonNull CencState state,
+            @NonNull int[] parsedMeta,
+            @NonNull String[] parsedKid) {
         String originalFormat = null;
         int p = start;
         while (p + 8 <= end) {
@@ -222,7 +332,7 @@ public final class CencMp4Decryptor {
             }
             String typ = readType(data, p + 4);
             if ("sinf".equals(typ)) {
-                originalFormat = parseSinf(data, p + 8, p + sz, state);
+                originalFormat = parseSinf(data, p + 8, p + sz, state, parsedMeta, parsedKid);
                 // Neutralize sinf in-place so box offsets stay 100% unchanged
                 writeType(data, p + 4, "free");
             }
@@ -236,7 +346,9 @@ public final class CencMp4Decryptor {
             @NonNull byte[] data,
             int start,
             int end,
-            @NonNull CencState state) {
+            @NonNull CencState state,
+            @NonNull int[] parsedMeta,
+            @NonNull String[] parsedKid) {
         String frma = null;
         int p = start;
         while (p + 8 <= end) {
@@ -248,7 +360,7 @@ public final class CencMp4Decryptor {
             if ("frma".equals(typ) && sz >= 12) {
                 frma = readType(data, p + 8);
             } else if ("schi".equals(typ)) {
-                parseSchi(data, p + 8, p + sz, state);
+                parseSchi(data, p + 8, p + sz, state, parsedMeta, parsedKid);
             }
             p += sz;
         }
@@ -259,7 +371,9 @@ public final class CencMp4Decryptor {
             @NonNull byte[] data,
             int start,
             int end,
-            @NonNull CencState state) {
+            @NonNull CencState state,
+            @NonNull int[] parsedMeta,
+            @NonNull String[] parsedKid) {
         int p = start;
         while (p + 8 <= end) {
             int sz = readBoxSize(data, p, end);
@@ -267,16 +381,15 @@ public final class CencMp4Decryptor {
                 break;
             }
             String typ = readType(data, p + 4);
-            // tenc: header(8) + ver(1) + flags(3) + reserved(1) + default_isProtected(1)
-            //       + default_Per_Sample_IV_Size(1) + default_KID(16) = 31..32 bytes
-            // Note ISO 23001-7 v0: bytes 12..13=reserved(1)+crypt/skip or 0, byte 14=isProtected,
-            // byte 15=ivSize, bytes 16..31=KID (total 32B)
             if ("tenc".equals(typ) && sz >= 32) {
                 int ivSize = data[p + 15] & 0xFF;
                 if (ivSize == 8 || ivSize == 16) {
                     state.defaultIvSize = ivSize;
+                    parsedMeta[0] = ivSize;
                 }
-                state.activeKidHex = bytesToHex(data, p + 16, 16);
+                String kidHex = bytesToHex(data, p + 16, 16);
+                state.activeKidHex = kidHex;
+                parsedKid[0] = kidHex;
             }
             p += sz;
         }
@@ -289,7 +402,8 @@ public final class CencMp4Decryptor {
             int mdatStart,
             int mdatEnd,
             @NonNull byte[] key,
-            @NonNull CencState state) {
+            @NonNull CencState state,
+            @Nullable String trackPrefix) {
         int p = moofStart + 8;
         while (p + 8 <= moofEnd) {
             int sz = readBoxSize(data, p, moofEnd);
@@ -298,7 +412,7 @@ public final class CencMp4Decryptor {
             }
             String typ = readType(data, p + 4);
             if ("traf".equals(typ)) {
-                decryptTraf(data, moofStart, p + 8, p + sz, mdatStart + 8, mdatEnd, key, state);
+                decryptTraf(data, moofStart, p + 8, p + sz, mdatStart + 8, mdatEnd, key, state, trackPrefix);
             } else if ("pssh".equals(typ)) {
                 writeType(data, p + 4, "free");
             }
@@ -314,8 +428,9 @@ public final class CencMp4Decryptor {
             int mdatPayloadStart,
             int mdatEnd,
             @NonNull byte[] key,
-            @NonNull CencState state) {
-        int tfhdDefaultSampleSize = state.defaultSampleSize;
+            @NonNull CencState state,
+            @Nullable String trackPrefix) {
+        int tfhdDefaultSampleSize = state.resolveDefaultSampleSize(trackPrefix);
         long baseDataOffset = moofStart;
 
         int sencStart = -1;
@@ -417,7 +532,7 @@ public final class CencMp4Decryptor {
         int sencCount = readInt32(data, sencPayloadStart);
         int sencCursor = sencPayloadStart + 4;
         boolean useSubsamples = (sencFlags & 0x02) != 0;
-        int ivSize = state.defaultIvSize;
+        int ivSize = state.resolveIvSize(trackPrefix);
         if (!useSubsamples && sencCount > 0) {
             int remaining = sencEnd - sencCursor;
             if (remaining == sencCount * 16) {

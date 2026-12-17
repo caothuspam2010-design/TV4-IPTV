@@ -22,12 +22,15 @@ import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 
 /**
- * Ensures TLS 1.3 / TLS 1.2 is enabled on Android 4.4 (API 19) through Android 9,
- * including the no-arg createSocket() used by KitKat's built-in OkHttp HttpsURLConnection.
+ * Ensures TLS 1.3 / TLS 1.2 + Mozilla CA TrustBundle is enabled on Android 4.4 (API 19)
+ * through Android 9, both for HttpsURLConnection and OkHttp.
  */
 public final class Tls12SocketFactory extends SSLSocketFactory {
     private static final String[] PREFERRED_PROTOCOLS = {"TLSv1.3", "TLSv1.2", "TLSv1.1", "TLSv1"};
+    @Nullable
     private static volatile SSLSocketFactory installedFactory;
+    @Nullable
+    private static volatile X509TrustManager installedTrustManager;
 
     private final SSLSocketFactory delegate;
 
@@ -48,11 +51,22 @@ public final class Tls12SocketFactory extends SSLSocketFactory {
             sslContext.init(null, trustManagers, null);
             SSLSocketFactory factory = new Tls12SocketFactory(sslContext.getSocketFactory());
             installedFactory = factory;
+            installedTrustManager = trustManager;
             SSLContext.setDefault(sslContext);
             HttpsURLConnection.setDefaultSSLSocketFactory(factory);
         } catch (Exception ignored) {
             // Fall back to system default if initialization fails
         }
+    }
+
+    @Nullable
+    public static SSLSocketFactory getInstalledFactory() {
+        return installedFactory;
+    }
+
+    @Nullable
+    public static X509TrustManager getInstalledTrustManager() {
+        return installedTrustManager;
     }
 
     public static void applyTo(@Nullable HttpURLConnection conn) {
